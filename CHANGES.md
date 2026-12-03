@@ -1,3 +1,14 @@
+1.23.0
+======
+* API: Replaced the plain token check with grant-aware authorization. Views now derive the required `Grant` from the HTTP method and the action (`read_grant`, `write_grant`, `action_grants`), and `GrantPermission` accepts a request when any token grant is at least as privileged as the required one (grants are ordered `API_READ_ONLY` < `API_PLAN_UPLOAD` < `API_PLAN_MANAGE`). State-changing instruction actions (`update`, `partial_update`, `open`, `ready`, `close`, `finalize`, `process`, `abort`, `add_records`) and record `update` / `cancel` require `API_PLAN_MANAGE`, so a read-only or upload token can no longer mutate records
+* API: Made the payment instruction and payment record `status` fields read-only in the serializers, so clients cannot set a status directly and must go through the corresponding action
+* Docs: Expanded the export documentation with the `ExportTemplate` fields, template resolution order, query format and tips, the download endpoint authentication/permissions, flow, responses and troubleshooting
+* Western Union: The admin status update action now only selects records that have a non-empty `auth_code` (MTCN), skipping records that cannot be queried upstream
+* Celery/RabbitMQ: `CELERY_BROKER_URL` is now configured independently from `CACHE_URL`, default queues use the `quorum` queue type, and the control queue is exclusive to support RabbitMQ
+* Tests: Use the MD5 password hasher during tests to speed up user creation
+* Dependencies: Refreshed the lock file (Django 6.0.10, celery 5.7.0, kombu 5.7.0, amqp 5.4.2, django-constance 4.5.0, social-auth-app-django 8.1.0, social-auth-core 7.2.0, newrelic 14.3.0, and friends)
+
+
 1.22.0
 ======
 * Admin: Render the `JSONField`s declared read-only by an admin (e.g. payment record `fsp_data`, `extra_data`) read-only and pretty-printed, automatically and without any per-field wiring: they are excluded from the change form and shown as an indented JSON tree (`<pre>`), so they can no longer be edited by mistake. `JSONField`s that are not read-only (e.g. payment record `payload`) remain editable with the JSON editor widget
