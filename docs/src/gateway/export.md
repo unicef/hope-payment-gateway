@@ -5,7 +5,8 @@ describes how to turn the instruction's Payment Records into a CSV file. The sam
 engine backs two different entry points:
 
 - the **`export_as_template`** admin action (and the per-instruction **Export** button)
-- the **`GET /api/rest/payment_instructions/{remote_id}/download/`** REST endpoint
+- the **`GET /api/rest/payment_instructions/{remote_id}/download/`** and
+  **`POST /api/rest/payment_instructions/{remote_id}/email_me/`** REST endpoints
 
 ## ExportTemplate
 
@@ -37,6 +38,97 @@ office and country:
    that are not office-bound (office `NULL` last, i.e. `ORDER BY office ASC NULLS LAST`).
 
 If no template matches, export fails with "No template found".
+
+### Export processors (`strategy`)
+
+`strategy` selects how the rendered file is delivered when `process_export` is
+used (for example from a custom job or integration). Two processors are
+registered in `export_registry`:
+
+| Processor | Delivery |
+| --- | --- |
+| `EmailExportProcessor` | Emails the CSV as an attachment |
+| `FTPExportProcessor` | Uploads the CSV over SFTP (default) or FTP |
+
+When no strategy is selected, the export falls back to `EmailExportProcessor`
+so existing templates keep working.
+
+The REST `download` and `email_me` endpoints are email-only and always use
+`EmailExportProcessor`, regardless of the template's `strategy`.
+
+Processor settings are read from the FSP `configuration` JSON. Country and
+delivery-mechanism specific `FinancialServiceProviderConfig` values override
+the base FSP configuration.
+
+**Email processor**
+
+```json
+{
+  "email": {
+    "to": ["fsp@example.com"],
+    "cc": [],
+    "bcc": [],
+    "subject": "Payment instruction export",
+    "body": "Please find the requested payment instruction export attached.",
+    "from_email": "gateway@example.com"
+  }
+}
+```
+
+`to` accepts a list or a comma-separated string. A recipient passed by the
+caller (for example the requesting user from the `download`/`email_me`
+endpoints) takes precedence over the configured `to`.
+
+**FTP processor**
+
+```json
+{
+  "ftp": {
+    "host": "ftp.example.com",
+    "port": 22,
+    "protocol": "sftp",
+    "username": "user",
+    "password_env": "FTP_EXAMPLE_PASSWORD",
+    "path": "/uploads"
+  }
+}
+```
+
+`protocol` is `sftp` (default) or `ftp`. All connection settings are read from
+the retrieved export configuration; the separate Western Union FTP settings
+(`FTP_WESTERN_UNION_*`) are not used here. The uploaded file is named
+`payment_instruction_<remote_id|pk>.csv` and is placed under `path`.
+
+#### FTP credentials
+
+Prefer `password_env` over `password`. `password_env` is the name of a Django
+setting, normally populated from an environment variable, so the secret is
+never stored in the database and never rendered in the admin:
+
+```bash
+export FTP_EXAMPLE_PASSWORD="the-real-secret"
+```
+
+```json
+{
+  "ftp": {
+    "host": "ftp.example.com",
+    "username": "user",
+    "password_env": "FTP_EXAMPLE_PASSWORD"
+  }
+}
+```
+
+The setting must be available on the Django process, for example by adding it
+to `.env`/`.envrc` or to `OPTIONAL` in
+`src/hope_payment_gateway/config/__init__.py` if it is not read automatically.
+If `password_env` is set but the referenced setting is empty, the export fails
+with an explicit error instead of silently connecting without a password.
+
+A literal `password` is still accepted for backward compatibility, but it is
+stored in plain text in `FinancialServiceProvider.configuration` and is visible
+to anyone who can edit the FSP in the admin. To migrate, move the value to an
+environment variable and replace `password` with `password_env` in the admin.
 
 ### Query format
 
@@ -90,14 +182,16 @@ Workflow:
 (permission `gateway.can_export_records`) that pre-fills the form from the
 instruction's `selected_export` and exports all of its records.
 
-## REST: download
+## REST: download and email_me
 
 ```
-GET /api/rest/payment_instructions/{remote_id}/download/
+GET  /api/rest/payment_instructions/{remote_id}/download/
+POST /api/rest/payment_instructions/{remote_id}/email_me/
 ```
 
-The endpoint does **not** stream the file. It schedules an asynchronous job that
-renders the CSV and emails it as an attachment to the requesting user.
+Neither endpoint streams the file. Both schedule an asynchronous job that
+renders the CSV and emails it to the requesting user. They share the same
+behaviour; `email_me` exists as an explicit `POST` action.
 
 ### Authentication and permissions
 
@@ -105,9 +199,9 @@ renders the CSV and emails it as an attachment to the requesting user.
   (`Authorization: Token <token>`).
 - The authenticated user must have an email address; otherwise the request is
   rejected with `400`.
-- The token must carry the grants needed to read/manage payment instructions
-  (at least `API_READ_ONLY`; upload/manage grants are required for the other
-  instruction actions).
+- `download` requires the read grant (`API_READ_ONLY`).
+- `email_me` requires `API_PLAN_MANAGE`.
+- The token must carry the grants needed to read/manage payment instructions.
 
 ### Flow
 
@@ -116,10 +210,10 @@ renders the CSV and emails it as an attachment to the requesting user.
 2. `selected_export` resolves the export template (see above).
 3. An `AsyncJob` (type `STANDARD_TASK`) is created for
    `export_payment_instruction_to_email`, capturing the instruction primary key
-   and the requester's email.
+   and the requester's email as `send_to`.
 4. The job is queued and runs in the background: it renders every Payment Record
    of the instruction using the template's `query`, writes the CSV and emails it
-   as `payment_instruction_{remote_id or pk}.csv`.
+   to the requesting user.
 
 ### Responses
 
@@ -142,6 +236,14 @@ renders the CSV and emails it as an attachment to the requesting user.
    curl -X GET \
      -H "Authorization: Token <token>" \
      https://<host>/api/rest/payment_instructions/edd92c3b-797f-4008-b412-3c064e4a5d6e/download/
+   ```
+
+   Or use the explicit `email_me` action:
+
+   ```
+   curl -X POST \
+     -H "Authorization: Token <token>" \
+     https://<host>/api/rest/payment_instructions/edd92c3b-797f-4008-b412-3c064e4a5d6e/email_me/
    ```
 
 4. Read the `job_id` from the `202` response and track the asynchronous job

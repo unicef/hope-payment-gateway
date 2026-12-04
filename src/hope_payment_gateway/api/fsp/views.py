@@ -132,6 +132,7 @@ class PaymentInstructionViewSet(ProtectedMixin, ModelViewSet[PaymentInstruction]
         "process": Grant.API_PLAN_MANAGE,
         "abort": Grant.API_PLAN_MANAGE,
         "add_records": Grant.API_PLAN_UPLOAD,
+        "email_me": Grant.API_PLAN_MANAGE,
     }
 
     def perform_create(self, serializer: "BaseSerializer[Any]") -> None:
@@ -234,6 +235,27 @@ class PaymentInstructionViewSet(ProtectedMixin, ModelViewSet[PaymentInstruction]
             status=HTTP_400_BAD_REQUEST,
         )
 
+    def _schedule_export_email(self, request: "Request", obj: PaymentInstruction) -> Response:
+        """Queue an async job that renders the export and emails it to the user."""
+        user = request.user
+        user_email = getattr(user, "email", None)
+        if not getattr(user, "is_authenticated", False) or not user_email:
+            return Response({"status_error": "User email is required"}, status=HTTP_400_BAD_REQUEST)
+
+        job = AsyncJob.objects.create(
+            description="Payment instruction export",
+            type=AsyncJob.JobType.STANDARD_TASK,
+            owner=user,
+            instruction=obj,
+            action=fqn(export_payment_instruction_to_email),
+            config={"payment_instruction_id": obj.pk, "send_to": user_email},
+        )
+        job.queue()
+        return Response(
+            {"message": "Export scheduled", "job_id": job.pk},
+            status=HTTP_202_ACCEPTED,
+        )
+
     @extend_schema(
         summary="Export (download) a payment instruction",
         description=(
@@ -256,27 +278,29 @@ class PaymentInstructionViewSet(ProtectedMixin, ModelViewSet[PaymentInstruction]
     def download(self, request: "Request", remote_id: str | None = None) -> Response:
         """Schedule an export of the payment instruction and email the CSV."""
         obj = self.get_object()
-        export = obj.selected_export
-        if not export:
+        if not obj.selected_export:
             return Response({"status_error": "No template found"}, status=HTTP_400_BAD_REQUEST)
+        return self._schedule_export_email(request, obj)
 
-        user = request.user
-        if not getattr(user, "is_authenticated", False) or not getattr(user, "email", None):
-            return Response({"status_error": "User email is required"}, status=HTTP_400_BAD_REQUEST)
-
-        job = AsyncJob.objects.create(
-            description="Payment instruction export",
-            type=AsyncJob.JobType.STANDARD_TASK,
-            owner=user,
-            instruction=obj,
-            action=fqn(export_payment_instruction_to_email),
-            config={"payment_instruction_id": obj.pk, "send_to": user.email},
-        )
-        job.queue()
-        return Response(
-            {"message": "Export scheduled", "job_id": job.pk},
-            status=HTTP_202_ACCEPTED,
-        )
+    @extend_schema(
+        summary="Email a payment instruction export to the current user",
+        description=(
+            "Schedule an asynchronous export of every Payment Record of the given "
+            "Payment Instruction and email the rendered CSV to the authenticated "
+            "user. Behaves like `download`, but is exposed as a `POST` action."
+        ),
+        responses={
+            202: OpenApiResponse(description="Export accepted and queued"),
+            400: OpenApiResponse(description="No template found or user email missing"),
+        },
+    )
+    @action(detail=True, methods=["post"])
+    def email_me(self, request: "Request", remote_id: str | None = None) -> Response:
+        """Schedule an export of the payment instruction and email the CSV."""
+        obj = self.get_object()
+        if not obj.selected_export:
+            return Response({"status_error": "No template found"}, status=HTTP_400_BAD_REQUEST)
+        return self._schedule_export_email(request, obj)
 
 
 class PaymentRecordViewSet(ProtectedMixin, ModelViewSet[PaymentRecord], GrantRequiredTokenView):  # type: ignore[misc]

@@ -812,7 +812,7 @@ def test_payment_instruction_admin_generate_records(
 
 @pytest.mark.django_db
 def test_export_payment_instruction_to_email(instruction_with_records):
-    with patch("hope_payment_gateway.apps.gateway.actions.EmailMessage") as message_cls:
+    with patch("hope_payment_gateway.apps.gateway.processors.EmailMessage") as message_cls:
         filename = export_payment_instruction_to_email(instruction_with_records.pk, "admin@example.com")
 
     assert filename.startswith("payment_instruction_")
