@@ -32,8 +32,7 @@
                     "allowed_ips": "",
                     "valid_from": "2026-06-02",
                     "valid_to": null,
-                    "grants": "[\"API_READ_ONLY\", \"API_PLAN_UPLOAD\", \"API_PLAN_MANAGE\"]",
-                    "created": "2024-04-30T13:26:18.524Z"
+                    "grants": "[\"API_READ_ONLY\", \"API_PLAN_UPLOAD\", \"API_PLAN_MANAGE\"]"
                 }
             }
         ],
