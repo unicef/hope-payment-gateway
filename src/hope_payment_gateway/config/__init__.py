@@ -1,7 +1,7 @@
 from smart_env import SmartEnv
 
 MANDATORY = {
-    "DATABASE_URL": (str, "", "Database connetcion url"),
+    "DATABASE_URL": (str, "", "Database connection url"),
     "SECRET_KEY": (str, ""),
     "CACHE_URL": (str, "redis://localhost:6379/0"),
     "CELERY_BROKER_URL": (str, "redis://localhost:6379/0"),
@@ -31,6 +31,7 @@ OPTIONAL = {
     "CELERY_TASK_EAGER_PROPAGATES": (bool, True),
     "CORS_ORIGIN_ALLOW_ALL": (bool, False),
     "CSRF_COOKIE_SECURE": (bool, True),
+    "DATA_UPLOAD_MAX_MEMORY_SIZE": (int, 10485760),
     "DEBUG": (bool, False, "Django DEBUG"),
     "MAILJET_API_URL": (str, "https://api.mailjet.com/v3.1/"),
     "MAILJET_API_KEY": (str, "", "Mailjet API key"),
@@ -53,13 +54,18 @@ OPTIONAL = {
     "FTP_WESTERN_UNION_USERNAME": (str, ""),
     "HOST": (str, "http://localhost:8000"),
     "LOGIN_ENABLED": (bool, False),
-    "SECURE_HSTS_SECONDS": (int, 60),
+    "SECURE_HSTS_SECONDS": (int, 31536000),
+    "SECURE_HSTS_INCLUDE_SUBDOMAINS": (bool, True),
+    "SECURE_CONTENT_TYPE_NOSNIFF": (bool, True),
+    "SECURE_REFERRER_POLICY": (str, "strict-origin-when-cross-origin"),
+    "SECURE_PROXY_SSL_HEADER": (tuple, ("HTTP_X_FORWARDED_PROTO", "https")),
     "SESSION_COOKIE_HTTPONLY": (bool, True),
     "SECURE_SSL_REDIRECT": (bool, True),
     "SECURE_HSTS_PRELOAD": (bool, True),
     "SIGNING_BACKEND": (str, "django.core.signing.TimestampSigner"),
     "MEDIA_URL": (str, "/media/"),
-    "MEDIA_ROOT": (str, "/tmp/media/"),  # noqa
+    "MEDIA_ROOT": (str, "/tmp/media/"),  # noqa: S108  # nosec B108
+    "MAX_CSV_UPLOAD_ROWS": (int, 10000),
     "MONEYGRAM_HOST": (str, ""),
     "MONEYGRAM_CLIENT_ID": (str, ""),
     "MONEYGRAM_CLIENT_SECRET": (str, ""),
@@ -76,8 +82,10 @@ OPTIONAL = {
     "SESSION_COOKIE_NAME": (str, "hpg_session"),
     "SESSION_COOKIE_PATH": (str, "/"),
     "SESSION_COOKIE_SECURE": (bool, True),
+    "SESSION_COOKIE_AGE": (int, 86400),
+    "SESSION_EXPIRE_AT_BROWSER_CLOSE": (bool, False),
     "STATIC_URL": (str, "/static/"),
-    "STATIC_ROOT": (str, "/tmp/static/"),  # noqa
+    "STATIC_ROOT": (str, "/tmp/static/"),  # noqa: S108  # nosec B108
     "STREAMING_BROKER_URL": (str, "", ""),
     "SUPERUSERS": (str, ""),
     "TIME_ZONE": (str, "UTC"),

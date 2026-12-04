@@ -1,6 +1,6 @@
 import collections
 import csv
-import datetime
+import datetime as dt
 import io
 import itertools
 from typing import Iterable
@@ -22,10 +22,14 @@ from django.utils.encoding import smart_str
 from django.utils.timezone import get_default_timezone
 from django.utils.translation import gettext_lazy as _
 
+from strategy_field.utils import fqn
+
 from hope_payment_gateway.api.moneygram.client import MoneyGramClient
 from hope_payment_gateway.apps.fsp.moneygram import REFUND_CHOICES
 from hope_payment_gateway.apps.fsp.moneygram.tasks import moneygram_update
-from hope_payment_gateway.apps.gateway.models import PaymentInstruction
+from hope_payment_gateway.apps.fsp.western_union.tasks import western_union_update_status
+from hope_payment_gateway.apps.gateway.models import AsyncJob, PaymentInstruction, PaymentRecordState
+from hope_payment_gateway.apps.gateway.tasks import cancel_records
 from hope_payment_gateway.apps.gateway.templatetags.payment import clean_value
 
 
@@ -131,7 +135,7 @@ def export_as_template_impl(  # noqa
             context = Context({"obj": obj})
             for template in templates:
                 value = template.render(context)
-                if isinstance(value, datetime.datetime):  # pragma: no cover
+                if isinstance(value, dt.datetime):  # pragma: no cover
                     try:
                         value = dateformat.format(
                             value.astimezone(settingstime_zone),
@@ -140,9 +144,9 @@ def export_as_template_impl(  # noqa
                     except ValueError:
                         # astimezone() cannot be applied to a naive datetime
                         value = dateformat.format(value, config["datetime_format"])
-                elif isinstance(value, datetime.date):  # pragma: no cover
+                elif isinstance(value, dt.date):  # pragma: no cover
                     value = dateformat.format(value, config["date_format"])
-                elif isinstance(value, datetime.time):  # pragma: no cover
+                elif isinstance(value, dt.time):  # pragma: no cover
                     value = dateformat.format(value, config["time_format"])
                 row.append(smart_str(value))
             yield writer.writerow(row)
@@ -182,6 +186,12 @@ export_as_template.short_description = "Export as Template"
 
 
 def export_payment_instruction_to_email(payment_instruction_id: int, send_to: str) -> str:
+    """Render a Payment Instruction to CSV using its selected export template and email it.
+
+    Used by the REST ``download`` endpoint (and any AsyncJob that carries the
+    ``payment_instruction_id`` / ``send_to`` config) to produce the
+    ``payment_instruction_{remote_id or pk}.csv`` attachment.
+    """
     instruction = PaymentInstruction.objects.prefetch_related("records").get(pk=payment_instruction_id)
     export = instruction.selected_export
     if not export:
@@ -255,5 +265,43 @@ def moneygram_refund(modeladmin, request, queryset):
     return render(request, "admin/gateway/refund.html", ctx)
 
 
+def western_union_update_status_action(modeladmin, request, queryset):
+    if not request.user.has_perm("western_union.can_update_status"):
+        messages.error(request, _("Sorry you do not have rights to execute this action"))
+        return
+    qs = queryset.filter(
+        parent__fsp__vendor_number=config.WESTERN_UNION_VENDOR_NUMBER,
+        auth_code__isnull=False,
+    ).exclude(auth_code="")
+    ids = list(qs.values_list("id", flat=True))
+    job = AsyncJob.objects.create(
+        description="Western Union update status",
+        type=AsyncJob.JobType.STANDARD_TASK,
+        owner=request.user,
+        action=fqn(western_union_update_status),
+        config={"ids": ids},
+    )
+    job.queue()
+    messages.info(request, _(f"Scheduled Western Union status update for {len(ids)} record(s)"))
+
+
+def cancel_payment_records(modeladmin, request, queryset):
+    if not request.user.has_perm("gateway.can_cancel_records"):
+        messages.error(request, _("Sorry you do not have rights to execute this action"))
+        return
+    ids = list(queryset.filter(status=PaymentRecordState.TRANSFERRED_TO_FSP).values_list("id", flat=True))
+    job = AsyncJob.objects.create(
+        description="Cancel payment records",
+        type=AsyncJob.JobType.STANDARD_TASK,
+        owner=request.user,
+        action=fqn(cancel_records),
+        config={"ids": ids},
+    )
+    job.queue()
+    messages.info(request, _(f"Scheduled cancellation of {len(ids)} record(s)"))
+
+
 moneygram_update_status.short_description = "MoneyGram: update status"
 moneygram_refund.short_description = "MoneyGram: mass refund"
+western_union_update_status_action.short_description = "Western Union: update status"
+cancel_payment_records.short_description = "Cancel selected transferred to FSP records"

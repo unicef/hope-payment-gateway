@@ -4,6 +4,7 @@ import logging
 import sentry_sdk
 from constance import config
 from django.http import HttpResponse
+from flags.state import flag_enabled
 from rest_framework.response import Response
 from rest_framework.status import HTTP_400_BAD_REQUEST
 from rest_framework.views import APIView
@@ -19,13 +20,14 @@ from hope_payment_gateway.api.western_union import (
     REJECT_APN,
     SUCCESS,
     SUCCESS_APN,
+    TRANSFER_TO_FSP,
     UNPAY,
 )
 from hope_payment_gateway.api.western_union.client import WesternUnionClient
 from hope_payment_gateway.apps.core.permissions import WhitelistPermission
 from hope_payment_gateway.apps.fsp.exceptions import InvalidRequestError
 from hope_payment_gateway.apps.gateway.flows import PaymentRecordFlow
-from hope_payment_gateway.apps.gateway.models import PaymentRecord
+from hope_payment_gateway.apps.gateway.models import PaymentRecord, PaymentRecordState
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +61,9 @@ class NisNotificationView(WesternUnionApi):
         try:
             payload = self.get_payload(request)
         except InvalidRequestError as e:
+            logger.warning("Invalid request: %s", e)
             return Response(
+                # codeql[py/stack-trace-exposure] intentional partner-facing validation detail
                 {"invalid_request": str(e)},
                 status=HTTP_400_BAD_REQUEST,
             )
@@ -69,7 +73,9 @@ class NisNotificationView(WesternUnionApi):
         try:
             payload = self.get_payload(request)
         except InvalidRequestError as e:
+            logger.warning("Invalid request: %s", e)
             return Response(
+                # codeql[py/stack-trace-exposure] intentional partner-facing validation detail
                 {"invalid_request": str(e)},
                 status=HTTP_400_BAD_REQUEST,
             )
@@ -93,7 +99,12 @@ class NisNotificationView(WesternUnionApi):
             payload["ack_message"] = "Acknowledged"
             resp = self.prepare_response(payload)
         except ValidationError as exp:
-            return Response({"validation_error": str(exp)}, status=HTTP_400_BAD_REQUEST)
+            logger.warning("Validation error: %s", exp)
+            return Response(
+                # codeql[py/stack-trace-exposure] intentional partner-facing validation detail
+                {"validation_error": str(exp)},
+                status=HTTP_400_BAD_REQUEST,
+            )
 
         try:
             pr = PaymentRecord.objects.get(
@@ -116,7 +127,10 @@ class NisNotificationView(WesternUnionApi):
                 flow.confirm()
                 pr.success = True
                 pr.message = "Transferred to Beneficiary by Push Notification"
-                pr.payout_amount = payout_amount / 100
+                if flag_enabled("WESTERN_UNION_RECONCILIATION_AMOUNT_ON", office=pr.parent.office):
+                    pr.payout_amount = payout_amount / 100
+                else:
+                    pr.payout_amount = (pr.payload or {}).get("amount")
                 pr.payout_date = payload["money_transfer_control"]["date"]
                 pr.fsp_data.update(
                     {
@@ -137,6 +151,10 @@ class NisNotificationView(WesternUnionApi):
             elif notification_type == UNPAY:
                 flow.unpay()
                 pr.message = f"Unpay by FSP: {message}"
+            elif notification_type == TRANSFER_TO_FSP:
+                if pr.status == PaymentRecordState.PENDING:
+                    flow.store()
+                    pr.message = f"Store by FSP: {message}"
             else:
                 pr.message = f"Error in Notification: {message}"
                 flow.fail()

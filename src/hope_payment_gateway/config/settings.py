@@ -14,7 +14,7 @@ DATABASES = {
     "default": env.db("DATABASE_URL"),
 }
 
-INSTALLED_APPS = (
+INSTALLED_APPS: tuple[str, ...] = (
     "hope_payment_gateway.web",
     "hope_payment_gateway.apps.core.apps.AppConfig",
     "hope_payment_gateway.apps.gateway.apps.AppConfig",
@@ -35,7 +35,7 @@ INSTALLED_APPS = (
     "django.contrib.sitemaps",
     "django.contrib.staticfiles",
     "django.contrib.postgres",
-    "django.contrib.admin",
+    "hope_payment_gateway.apps.core.admin_site.AdminConfig",
     "django_extensions",
     "django_filters",
     "jsoneditor",
@@ -48,6 +48,7 @@ INSTALLED_APPS = (
     "adminfilters",
     "adminfilters.depot",
     "smart_env",
+    "csp",
     "smart_admin.apps.SmartTemplateConfig",
     "import_export",
     "constance",
@@ -60,11 +61,12 @@ INSTALLED_APPS = (
     "anymail",
 )
 
-MIDDLEWARE = (
+MIDDLEWARE: tuple[str, ...] = (
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "csp.middleware.CSPMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -85,7 +87,7 @@ MEDIA_ROOT = env("MEDIA_ROOT")
 MEDIA_URL = env("MEDIA_URL")
 STATIC_ROOT = env("STATIC_ROOT")
 STATIC_URL = env("STATIC_URL")
-STATICFILES_DIRS = []
+STATICFILES_DIRS: list[str] = []
 STATICFILES_FINDERS = [
     "django.contrib.staticfiles.finders.FileSystemFinder",
     "django.contrib.staticfiles.finders.AppDirectoriesFinder",
@@ -99,6 +101,20 @@ STORAGES = {
 
 SECRET_KEY = env("SECRET_KEY")
 ALLOWED_HOSTS = ("*",)
+
+X_FRAME_OPTIONS = "SAMEORIGIN"
+
+SECURE_CONTENT_TYPE_NOSNIFF = env("SECURE_CONTENT_TYPE_NOSNIFF")
+SECURE_HSTS_SECONDS = env("SECURE_HSTS_SECONDS")
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env("SECURE_HSTS_INCLUDE_SUBDOMAINS")
+SECURE_HSTS_PRELOAD = env("SECURE_HSTS_PRELOAD")
+SECURE_PROXY_SSL_HEADER = env("SECURE_PROXY_SSL_HEADER")
+SECURE_REFERRER_POLICY = env("SECURE_REFERRER_POLICY")
+SECURE_SSL_REDIRECT = env("SECURE_SSL_REDIRECT")
+SESSION_COOKIE_AGE = env("SESSION_COOKIE_AGE")
+SESSION_EXPIRE_AT_BROWSER_CLOSE = env("SESSION_EXPIRE_AT_BROWSER_CLOSE")
+# The obsolete X-XSS-Protection header is deliberately NOT set, see
+# https://owasp.org/www-project-secure-headers/#x-xss-protection
 
 LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "/"
@@ -181,6 +197,9 @@ AUTH_USER_MODEL = "core.User"
 HOST = env("HOST")
 
 LOGIN_ENABLED = env("LOGIN_ENABLED")
+MAX_CSV_UPLOAD_ROWS = env.int("MAX_CSV_UPLOAD_ROWS")
 
 SUPERUSERS = env("SUPERUSERS").split(",")
+
+DATA_UPLOAD_MAX_MEMORY_SIZE = env.int("DATA_UPLOAD_MAX_MEMORY_SIZE")
 from .fragments import *  # noqa

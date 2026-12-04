@@ -1,15 +1,16 @@
-import datetime
+import datetime as dt
 import os
 from functools import wraps
 
 import pytest
 from drf_api_checker.pytest import default_fixture_name
 from drf_api_checker.recorder import BASE_DATADIR, Recorder
+from hope_payment_gateway.apps.core.grant import Grant
+
 from factories import APITokenFactory, UserFactory
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 
-from hope_api_auth.models import Grant
 from drf_api_checker.fs import mktree
 from drf_api_checker.utils import dump_fixtures, load_fixtures
 
@@ -45,13 +46,13 @@ def frozenfixture(fixture_name=default_fixture_name, is_fixture=True):
 
 @frozenfixture(is_fixture=False)
 def token_user():
-    user = UserFactory()
+    user = UserFactory.create()
     user_permissions = [
         Grant.API_READ_ONLY,
         Grant.API_PLAN_UPLOAD,
         Grant.API_PLAN_MANAGE,
     ]
-    token = APITokenFactory(
+    token = APITokenFactory.create(
         user=user,
         grants=[c.name for c in user_permissions],
     )
@@ -68,11 +69,11 @@ class LastModifiedRecorder(Recorder):
 
     def assert_modified(self, response: Response, stored: Response, path: str):
         value = response["modified"]
-        assert datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+        assert dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
 
     def assert_created(self, response: Response, stored: Response, path: str):
         value = response["created"]
-        assert datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+        assert dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
 
 
 class ExpectedErrorRecorder(Recorder):

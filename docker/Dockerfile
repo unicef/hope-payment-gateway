@@ -53,8 +53,13 @@ RUN pip install uwsgi uv
 
 # ------- builder -------
 FROM deps AS builder
+ARG VERSION
+ARG GIT_SHA
+ARG BUILD_DATE
 ENV VIRTUAL_ENV=/venv \
-    UV_PROJECT_ENVIRONMENT=/venv
+    UV_PROJECT_ENVIRONMENT=/venv \
+    HATCH_VCS_VERSION=${VERSION} \
+    SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
 RUN <<EOF cat> /RELEASE
 {"version": "$VERSION",
@@ -69,6 +74,9 @@ RUN uv venv $VIRTUAL_ENV \
     && uv sync --frozen --no-editable
 
 FROM base_os AS dist
+ARG VERSION
+ARG GIT_SHA
+ARG BUILD_DATE
 ADD docker/conf /conf/
 ADD docker/bin/* /usr/local/bin/
 

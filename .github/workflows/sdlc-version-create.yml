@@ -5,6 +5,9 @@ on:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+*' # Allows semver format and any suffix (i.e. 'rc1')
 
+permissions:
+  contents: read
+
 jobs:
   prepare-version:
     name: "Prepare version number"
@@ -15,7 +18,7 @@ jobs:
       DOCKER_BUILDKIT: 1
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - name: Extract tag
         id: version
         run: |
@@ -29,7 +32,9 @@ jobs:
     needs: [prepare-version]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
@@ -85,7 +90,7 @@ jobs:
   #     security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
   #   steps:
   #     - name: Checkout code
-  #       uses: actions/checkout@v6
+  #       uses: actions/checkout@v7
   #
   #     - name: Run Trivy vulnerability scanner
   #       uses: aquasecurity/trivy-action@0.35.0

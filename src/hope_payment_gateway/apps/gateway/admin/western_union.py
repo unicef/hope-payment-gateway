@@ -7,6 +7,8 @@ from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 import typing
+from viewflow.fsm import TransitionNotAllowed
+
 from hope_payment_gateway.api.western_union.client import WesternUnionClient
 from hope_payment_gateway.apps.fsp.exceptions import (
     InvalidCorridorError,
@@ -18,7 +20,7 @@ from hope_payment_gateway.apps.gateway.models import (
     PaymentRecord,
 )
 
-if typing.TYPE_CHECKING:
+if typing.TYPE_CHECKING:  # pragma: no cover
     from django.http import HttpRequest, HttpResponseRedirect
 
 
@@ -67,9 +69,8 @@ class WesternUnionAdminMixin:
         obj = PaymentRecord.objects.get(pk=pk)
         payload = obj.get_payload()
         try:
-            payload = WesternUnionClient.create_validation_payload(payload)
-            client = WesternUnionClient()
-            _, data = client.prepare(client.quote_client, "sendmoneyValidation", payload)
+            payload = WesternUnionClient().create_validation_payload(payload)
+            _, data = WesternUnionClient().prepare(WesternUnionClient().quote_client, "sendmoneyValidation", payload)
 
             context["title"] = "Western Union Payload"
             context["content_request"] = payload
@@ -94,7 +95,7 @@ class WesternUnionAdminMixin:
         payload = obj.get_payload()
         context["msg"] = "First call: check if data is valid \n it returns MTCN"
         try:
-            payload = WesternUnionClient.create_validation_payload(payload)
+            payload = WesternUnionClient().create_validation_payload(payload)
             context.update(WesternUnionClient().send_money_validation(payload))
             return TemplateResponse(request, "request.html", context)
         except (PayloadError, InvalidCorridorError) as e:
@@ -116,6 +117,9 @@ class WesternUnionAdminMixin:
             return TemplateResponse(request, "request.html", context)
         except PaymentRecord.DoesNotExist:
             messages.add_message(request, messages.ERROR, "Cannot find Payment Record")
+            return redirect(reverse("admin:gateway_paymentrecord_change", args=[obj.pk]))
+        except TransitionNotAllowed as e:
+            self.message_user(request, str(e), messages.ERROR)
             return redirect(reverse("admin:gateway_paymentrecord_change", args=[obj.pk]))
 
     @view(
@@ -143,7 +147,10 @@ class WesternUnionAdminMixin:
         obj = PaymentRecord.objects.get(pk=pk)
         if mtcn := obj.auth_code:
             context["msg"] = f"Search request through MTCN \nPARAM: mtcn {mtcn}"
-            context.update(WesternUnionClient().status(obj.fsp_code, True))
+            resp = WesternUnionClient().status(obj.fsp_code, True)
+            if resp.get("code") not in (None, 200):
+                messages.warning(request, resp.get("title") or resp.get("error") or "Status Update failed")
+            context.update(resp)
         else:
             messages.warning(request, "Missing MTCN")
         return TemplateResponse(request, "request.html", context)
@@ -174,7 +181,11 @@ class WesternUnionAdminMixin:
         obj = PaymentRecord.objects.get(pk=pk)
         if mtcn := obj.auth_code:
             context["obj"] = f"Search request through MTCN \nPARAM: mtcn {mtcn}"
-            context.update(WesternUnionClient().refund(obj.fsp_code, obj.fsp_data))
+            try:
+                context.update(WesternUnionClient().refund(obj.fsp_code, obj.fsp_data))
+            except TransitionNotAllowed as e:
+                self.message_user(request, str(e), messages.ERROR)
+                return redirect(reverse("admin:gateway_paymentrecord_change", args=[obj.pk]))
 
         return TemplateResponse(request, "request.html", context)
 

@@ -7,7 +7,6 @@ requires = [
 
 [project]
 name = "hope-payment-gateway"
-version = "1.14.0"
 description = "HOPE integration with FSPs"
 readme = "README.md"
 license = { text = "MIT" }
@@ -19,10 +18,13 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.14",
 ]
+dynamic = [
+  "version",
+]
 dependencies = [
   "celery[redis]",
   "dj-static",
-  "django<6",
+  "django",
   "django-admin-extra-buttons",
   "django-admin-sync",
   "django-adminactions",
@@ -56,6 +58,7 @@ dependencies = [
   "drf-spectacular[sidecar]",
   "flower",
   "gunicorn",
+  "hope-api-auth",
   "natural-keys",
   "newrelic",
   "paramiko",
@@ -136,20 +139,26 @@ docs = [
   "mkdocs-simple-hooks",
   "mkdocstrings[python]",
 ]
+type-check = [
+  "django-stubs",
+  "djangorestframework-stubs",
+  "mypy",
+  "types-defusedxml",
+  "types-django-filter",
+  "types-paramiko",
+]
 
 [tool.hatch]
 version.source = "vcs"
 version.raw-options.local_scheme = "no-local-version"
 build.hooks.vcs.version-file = "src/hope_payment_gateway/version.py"
 build.targets.wheel.packages = [
-  "src/hope_api_auth",
   "src/hope_payment_gateway",
 ]
 build.targets.wheel.exclude = [
   "~*",
 ]
 build.targets.sdist.include = [
-  "src/hope_api_auth/**/*.*",
   "src/hope_payment_gateway/**/*.*",
 ]
 build.targets.sdist.exclude = [

@@ -1,5 +1,7 @@
+import contextlib
 import logging
 import random
+from datetime import datetime
 from pathlib import Path
 
 import sentry_sdk
@@ -8,7 +10,7 @@ from defusedxml.minidom import parseString
 from django.db import transaction
 from requests import Session
 from requests.exceptions import ConnectTimeout
-from viewflow.fsm import TransitionNotAllowed
+from viewflow.fsm import NoTransition, TransitionNotAllowed
 from zeep import Client, Settings
 from zeep.exceptions import Fault, TransportError
 from zeep.helpers import serialize_object
@@ -26,6 +28,7 @@ from hope_payment_gateway.api.western_union import (
 from hope_payment_gateway.api.western_union.utils import integrate_payload
 from hope_payment_gateway.apps.core.models import Singleton
 from hope_payment_gateway.apps.fsp.client import FSPClient
+from hope_payment_gateway.apps.fsp.utils import ascii_name
 from hope_payment_gateway.apps.fsp.exceptions import (
     InvalidCorridorError,
     PayloadError,
@@ -83,9 +86,18 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
         self.notification_client = Client(nis_wsdl, transport=transport, settings=settings)
         self.notification_client.set_ns_prefix("xrsi", "http://www.westernunion.com/schema/xrsi")
 
+    def _get_wu_config(self, pop_sender: bool = False) -> dict:
+        """Load base Western Union FSP configuration."""
+        payload = FinancialServiceProvider.objects.get(
+            vendor_number=config.WESTERN_UNION_VENDOR_NUMBER
+        ).configuration.copy()
+        if pop_sender:
+            payload.pop("sender", None)
+        return payload
+
     @staticmethod
     def response_context(client, service_name, payload, wsdl_name=None, port=None):
-        response = dict
+        response = None
         error = ""
         display_format = "string"
         try:
@@ -147,12 +159,11 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
         dom = parseString(data)
         return node, dom.toprettyxml()
 
-    @staticmethod
-    def create_validation_payload(base_payload):
+    def create_validation_payload(self, base_payload):
         try:
             counter_ids = base_payload.get("counter_id", "N/A")
             counter_id = (
-                random.choice(counter_ids)  # noqa
+                random.choice(counter_ids)  # noqa: S311  # nosec B311
                 if isinstance(counter_ids, list)
                 else counter_ids
             )
@@ -170,9 +181,9 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
 
             receiver = {
                 "name": {
-                    "first_name": base_payload["first_name"],
-                    "last_name": base_payload["last_name"],
-                    "middle_name": base_payload.get("middle_name", ""),
+                    "first_name": ascii_name(base_payload["first_name"]),
+                    "last_name": ascii_name(base_payload["last_name"]),
+                    "middle_name": ascii_name(base_payload.get("middle_name", "")),
                     "name_type": "D",
                 },
                 "contact_phone": contact_no,
@@ -215,9 +226,7 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
             delivery_services = {"code": base_payload.get("delivery_services_code", MONEY_IN_TIME)}
             partner_notification = {"partner_notification": {"notification_requested": "Y"}}
 
-            payload = FinancialServiceProvider.objects.get(
-                vendor_number=config.WESTERN_UNION_VENDOR_NUMBER
-            ).configuration.copy()
+            payload = self._get_wu_config()
             payload.update(
                 {
                     "device": web,
@@ -282,6 +291,8 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
             record_code=record_code,
             parent__fsp__vendor_number=config.WESTERN_UNION_VENDOR_NUMBER,
         )
+        if pr.status == PaymentRecordState.TRANSFERRED_TO_FSP:
+            return {"code": 200, "message": "Already transferred to FSP"}
         if pr.status != PaymentRecordState.PENDING:
             raise TransitionNotAllowed("Cannot Trigger Transaction: Invalid Status")
         try:
@@ -338,7 +349,11 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
         flow = PaymentRecordFlow(pr)
         if response["code"] == 200:
             pr.message, pr.success = "Send Money Store: Success", True
-            flow.store()
+            try:
+                flow.store()
+            except NoTransition:
+                if pr.status != PaymentRecordState.TRANSFERRED_TO_FSP:
+                    raise
         else:
             pr.message, pr.success = f"Send Money Store: {response['error']}", False
             flow.fail()
@@ -354,7 +369,7 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
             )
             wu_env = config.WESTERN_UNION_WHITELISTED_ENV
             frm = pr.fsp_data.get("foreign_remote_system", None)
-            mtcn = pr.fsp_data.get("mtcn", None)
+            mtcn = pr.auth_code or pr.fsp_data.get("mtcn", None)
             payload = {
                 "channel": {"type": "H2H", "name": "CHANNEL", "version": "9500"},
                 "mtcn": mtcn,
@@ -368,9 +383,16 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
                 f"SOAP_HTTP_Port_{wu_env}",
             )
             if update:
-                wu_status = response["content_response"]["payment_transactions"]["payment_transaction"][0][
-                    "pay_status_description"
-                ]
+                if response.get("code") not in (None, 200):
+                    return response
+                try:
+                    wu_status = response["content_response"]["payment_transactions"]["payment_transaction"][0][
+                        "pay_status_description"
+                    ]
+                except (KeyError, IndexError, TypeError) as e:
+                    msg = f"Missing key in WU status response: {e}"
+                    logger.warning(msg)
+                    return {"title": msg, "code": 400, "error": response}
                 status = {
                     "PAID": PaymentRecordState.TRANSFERRED_TO_BENEFICIARY,
                     "WCQ": PaymentRecordState.TRANSFERRED_TO_FSP,
@@ -385,6 +407,20 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
                         pr.message = "Transferred to Beneficiary*"
                         pr.status = status
                         pr.success = True
+                        payment_transaction = response["content_response"]["payment_transactions"][
+                            "payment_transaction"
+                        ][0]
+                        with contextlib.suppress(KeyError, TypeError):
+                            pr.payout_amount = payment_transaction["financials"]["originators_principal_amount"] / 100
+                        try:
+                            date_str = str(payment_transaction["paid_date"]).strip()
+                            pr.payout_date = datetime.strptime(date_str, "%m/%d/%y").date()
+                        except KeyError, TypeError, ValueError:
+                            try:
+                                date_str = str(payment_transaction["filing_date"]).strip()
+                                pr.payout_date = datetime.strptime(date_str, "%m/%d/%y").date()
+                            except KeyError, TypeError, ValueError:
+                                pass
                     elif status == PaymentRecordState.CANCELLED:
                         pr.message = "Cancelled*"
                         pr.status = status
@@ -393,12 +429,9 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
         return response
 
     def search_request(self, frm, mtcn):
-        payload = FinancialServiceProvider.objects.get(
-            vendor_number=config.WESTERN_UNION_VENDOR_NUMBER
-        ).configuration.copy()
+        payload = self._get_wu_config(pop_sender=True)
         wu_env = config.WESTERN_UNION_WHITELISTED_ENV
         partner_notification = {"partner_notification": {"notification_requested": "Y"}}
-        payload.pop("sender", None)
         payload.update(
             {
                 "device": agent,
@@ -423,10 +456,7 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
 
     def cancel_request(self, frm, mtcn, database_key, reason=WIC):
         wu_env = config.WESTERN_UNION_WHITELISTED_ENV
-        payload = FinancialServiceProvider.objects.get(
-            vendor_number=config.WESTERN_UNION_VENDOR_NUMBER
-        ).configuration.copy()
-        payload.pop("sender", None)
+        payload = self._get_wu_config(pop_sender=True)
         payload.update(
             {
                 "device": agent,
@@ -455,7 +485,7 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
                 fsp_code=transaction_id,
                 parent__fsp__vendor_number=config.WESTERN_UNION_VENDOR_NUMBER,
             )
-            mtcn = pr.fsp_data.get("mtcn", None)
+            mtcn = pr.auth_code or pr.fsp_data.get("mtcn", None)
             frm = pr.fsp_data.get("foreign_remote_system", None)
             response = self.search_request(frm, mtcn)
             payload = response["content_response"]

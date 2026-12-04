@@ -1,9 +1,10 @@
 import csv
+from typing import Any
 
 from adminactions.api import delimiters, quotes
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
-from django.db.models import F
+from django.db.models import F, UniqueConstraint
 from django.utils.translation import gettext_lazy as _
 from django_celery_boost.models import AsyncJobModel
 from model_utils.models import TimeStampedModel
@@ -24,7 +25,7 @@ class AccountType(TimeStampedModel):
         blank=True,
     )
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.label
 
 
@@ -78,7 +79,7 @@ class Country(TimeStampedModel):
     iso_num = models.CharField(max_length=4, unique=True)
 
     def __str__(self) -> str:
-        return f"{self.name}"
+        return self.name
 
 
 class FinancialServiceProvider(TimeStampedModel):
@@ -109,7 +110,9 @@ class FinancialServiceProviderConfig(models.Model):
     configuration = models.JSONField(default=dict, null=True, blank=True)
 
     class Meta:
-        unique_together = ("country", "fsp", "delivery_mechanism")
+        constraints = [
+            UniqueConstraint(fields=["country", "fsp", "delivery_mechanism"], name="uniq_fsp_config_country_fsp_dm"),
+        ]
 
     def __str__(self) -> str:
         if self.delivery_mechanism:
@@ -157,7 +160,9 @@ class ExportTemplate(models.Model):
     )
 
     class Meta:
-        unique_together = ("fsp", "config_key")
+        constraints = [
+            UniqueConstraint(fields=["fsp", "config_key"], name="uniq_export_template_fsp_config_key"),
+        ]
         permissions = (
             ("can_import_records", "Can Import Records"),
             ("can_export_records", "Can Export Records"),
@@ -204,25 +209,27 @@ class PaymentInstruction(TimeStampedModel):
     active = models.BooleanField(default=True)
 
     class Meta:
-        unique_together = ("system", "remote_id")
+        constraints = [
+            UniqueConstraint(fields=["system", "remote_id"], name="uniq_payment_instruction_system_remote_id"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.external_code} - {self.status}"
 
-    def get_payload(self) -> dict:
-        payload = self.payload.copy()
+    def get_payload(self) -> dict[str, Any]:
+        payload = dict(self.payload or {})
         if self.delivery_mechanism:
             payload["delivery_mechanism"] = self.delivery_mechanism.code
         if self.country:
             config_payload = self.fsp.strategy.get_configuration(
                 self.country,
-                self.payload.get("delivery_mechanism", "cash_over_the_counter"),
+                (self.payload or {}).get("delivery_mechanism", "cash_over_the_counter"),
             )
             payload.update(config_payload)
         return payload
 
     @property
-    def configuration(self):
+    def configuration(self) -> "FinancialServiceProviderConfig | None":
         return (
             FinancialServiceProviderConfig.objects.filter(
                 delivery_mechanism=self.delivery_mechanism,
@@ -235,7 +242,7 @@ class PaymentInstruction(TimeStampedModel):
         )
 
     @property
-    def selected_export(self):
+    def selected_export(self) -> "ExportTemplate | None":
         if self.export:
             return self.export
         return (
@@ -324,19 +331,22 @@ class PaymentRecord(TimeStampedModel):
     def __str__(self) -> str:
         return f"{self.record_code} / {self.status}"
 
-    def get_payload(self) -> dict:
+    def get_payload(self) -> dict[str, Any]:
         payload = self.parent.get_payload()
-        payload.update(self.payload)
+        payload.update(self.payload or {})
         payload["payment_record_code"] = self.record_code
         payload["remote_id"] = self.remote_id
         return payload
 
-    def add_push_notification(self, payload):
+    def add_push_notification(self, payload: dict[str, Any]) -> None:
         if self.fsp_data is None:
             self.fsp_data = {}
         if "push_notification" not in self.fsp_data:
             self.fsp_data["push_notification"] = []
         self.fsp_data["push_notification"].append(payload)
+
+    class Meta:
+        permissions = (("can_cancel_records", "Can Cancel Records"),)
 
 
 class AsyncJob(AsyncJobModel):
@@ -348,3 +358,23 @@ class AsyncJob(AsyncJobModel):
         blank=True,
     )
     celery_task_name = "hope_payment_gateway.apps.core.tasks.sync_job_task"
+
+    def set_local_status(self, status: str) -> None:
+        self.local_status = status
+        self.save(update_fields=["local_status"])
+
+    @property
+    def verbose_status(self) -> str:
+        """Return the job status, falling back to the locally persisted one.
+
+        Celery results are expired from the result backend after
+        `CELERY_RESULT_EXPIRES` seconds, after which `task_status` can no longer
+        tell a finished job from a lost one and reports `MISSING`. `local_status`
+        survives that cleanup, so it takes over once Celery forgot the task.
+        """
+        status = self.task_status
+        if not self.local_status or self.local_status == status:
+            return status
+        if status == self.MISSING:
+            return self.local_status
+        return f"{status} ({self.local_status})"

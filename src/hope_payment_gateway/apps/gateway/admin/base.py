@@ -9,9 +9,9 @@ from admin_extra_buttons.mixins import ExtraButtonsMixin
 from adminactions.export import base_export
 from adminfilters.autocomplete import AutoCompleteFilter
 from adminfilters.mixin import AdminFiltersMixin
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.options import TabularInline
-from django.db.models import JSONField, QuerySet
 from django.db.utils import IntegrityError
 from django.forms import FileField, FileInput, Form
 
@@ -19,15 +19,16 @@ from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django_celery_boost.admin import CeleryTaskModelAdmin
-from jsoneditor.forms import JSONEditor
 
 from hope_payment_gateway.apps.fsp.utils import extrapolate_errors
 from hope_payment_gateway.apps.gateway.actions import (
     TemplateExportForm,
+    cancel_payment_records,
     export_as_template,
     export_as_template_impl,
     moneygram_refund,
     moneygram_update_status,
+    western_union_update_status_action,
 )
 from hope_payment_gateway.apps.gateway.admin.moneygram import MoneyGramAdminMixin
 from hope_payment_gateway.apps.gateway.admin.palpay import PalPayAdminMixin
@@ -46,6 +47,8 @@ from hope_payment_gateway.apps.gateway.models import (
 )
 
 if TYPE_CHECKING:
+    from admin_extra_buttons.buttons import StandardButton  # pragma: no-cover
+    from django.db.models import QuerySet
     from django.http import HttpResponsePermanentRedirect, HttpRequest, HttpResponseRedirect  # pragma: no-cover
 
 logger = logging.getLogger(__name__)
@@ -76,22 +79,27 @@ class PaymentRecordAdmin(
         "payout_date",
         "fsp_code",
         "auth_code",
+        "created",
+        "modified",
     )
     list_filter = (
-        "parent__fsp",
-        ("parent", AutoCompleteFilter),
-        ("parent__office", AutoCompleteFilter),
         "status",
         "success",
+        ("parent__fsp", AutoCompleteFilter),
+        ("parent", AutoCompleteFilter),
+        ("parent__office", AutoCompleteFilter),
     )
     search_fields = ("remote_id", "record_code", "fsp_code", "auth_code", "message")
     readonly_fields = ("fsp_data", "extra_data", "payout_date", "payout_amount")
-    formfield_overrides = {
-        JSONField: {"widget": JSONEditor},
-    }
     raw_id_fields = ("parent",)
 
-    actions = [export_as_template, moneygram_update_status, moneygram_refund]
+    actions = [
+        export_as_template,
+        moneygram_update_status,
+        moneygram_refund,
+        western_union_update_status_action,
+        cancel_payment_records,
+    ]
 
     def get_queryset(self, request: "HttpRequest") -> QuerySet:
         return super().get_queryset(request).select_related("parent__fsp")
@@ -133,10 +141,10 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
     )
     list_filter = ("fsp", "delivery_mechanism", "office", "country", "status", "active")
     search_fields = ("external_code", "remote_id", "fsp__name", "tag")
-    formfield_overrides = {
-        JSONField: {"widget": JSONEditor},
-    }
     raw_id_fields = ("fsp", "system", "office", "country")
+
+    def get_queryset(self, request: "HttpRequest") -> QuerySet:
+        return super().get_queryset(request).select_related("fsp", "delivery_mechanism", "office", "country")
 
     @button(permission="gateway.can_export_records")
     def generate_records(self, request: "HttpRequest", pk: int) -> TemplateResponse:
@@ -152,7 +160,7 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
         post_dict = request.POST.copy()
         post_dict["action"] = 0
         post_dict["apply"] = 1
-        post_dict["_selected_action"] = list
+        post_dict["_selected_action"] = []
         post_dict["select_across"] = "0"
 
         post_dict["delimiter"] = export.delimiter
@@ -187,10 +195,20 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
                 data_set = csv_file.read().decode("utf-8-sig").splitlines()
                 reader = csv.DictReader(data_set)
                 try:
-                    instruction = None
+                    instruction = self.model.objects.get(pk=pk)
+
+                    rows = list(reader)
+                    if len(rows) > settings.MAX_CSV_UPLOAD_ROWS:
+                        self.message_user(
+                            request,
+                            f"File exceeds maximum of {settings.MAX_CSV_UPLOAD_ROWS} rows ({len(rows)} found)",
+                            messages.ERROR,
+                        )
+                        context["form"] = form
+                        return TemplateResponse(request, "admin/gateway/import_records_csv.html", context)
 
                     n = 0
-                    for row in reader:
+                    for row in rows:
                         parent = self.model.objects.get(pk=pk)
                         payload = {
                             key: value
@@ -224,7 +242,7 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
         return TemplateResponse(request, "admin/gateway/import_records_csv.html", context)
 
     @link()
-    def records(self, button: button) -> str | None:
+    def records(self, button: StandardButton) -> None:
         if "original" in button.context:
             obj = button.context["original"]
             url = reverse("admin:gateway_paymentrecord_changelist")
@@ -232,7 +250,6 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
             button.visible = True
         else:
             button.visible = False
-        return None
 
     @view(
         html_attrs={"style": "background-color:#88FF88;color:black"},
@@ -282,9 +299,6 @@ class FinancialServiceProviderAdmin(ExtraButtonsMixin, admin.ModelAdmin):
     )
     search_fields = ("remote_id", "name", "vendor_number")
     inlines = (FinancialServiceProviderConfigInline,)
-    formfield_overrides = {
-        JSONField: {"widget": JSONEditor},
-    }
 
 
 @admin.register(FinancialServiceProviderConfig)
@@ -317,6 +331,9 @@ class FinancialServiceProviderConfigAdmin(AdminFiltersMixin, ExtraButtonsMixin, 
         ("office", AutoCompleteFilter),
     )
 
+    def get_queryset(self, request: "HttpRequest") -> QuerySet:
+        return super().get_queryset(request).select_related("office", "country", "fsp", "delivery_mechanism")
+
 
 @admin.register(AccountType)
 class AccountTypeAdmin(admin.ModelAdmin):
@@ -328,10 +345,10 @@ class AccountTypeAdmin(admin.ModelAdmin):
 class DeliveryMechanismAdmin(ExtraButtonsMixin, admin.ModelAdmin):
     list_display = ("code", "name", "transfer_type", "account_type")
     search_fields = ("code", "name")
-    formfield_overrides = {
-        JSONField: {"widget": JSONEditor},
-    }
     list_filter = ("transfer_type",)
+
+    def get_queryset(self, request: "HttpRequest") -> QuerySet:
+        return super().get_queryset(request).select_related("account_type")
 
 
 @admin.register(ExportTemplate)
@@ -339,6 +356,9 @@ class ExportTemplateAdmin(ExtraButtonsMixin, admin.ModelAdmin):
     list_display = ("fsp", "delivery_mechanism", "office", "country", "config_key")
     search_fields = ("config_key", "delivery_mechanism__name", "fsp__name")
     raw_id_fields = ("fsp", "delivery_mechanism", "office", "country")
+
+    def get_queryset(self, request: "HttpRequest") -> QuerySet:
+        return super().get_queryset(request).select_related("fsp", "delivery_mechanism", "office", "country")
 
 
 @admin.register(AsyncJob)
@@ -350,6 +370,9 @@ class AsyncJobAdmin(AdminFiltersMixin, CeleryTaskModelAdmin, admin.ModelAdmin):
         "type",
         "action",
     )
+
+    def get_queryset(self, request: "HttpRequest") -> QuerySet:
+        return super().get_queryset(request).select_related("instruction", "owner")
 
     def get_readonly_fields(self, request: "HttpRequest", obj: AsyncJob | None = None):
         if obj:
