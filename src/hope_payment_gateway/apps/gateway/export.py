@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import collections
 import csv
 import datetime as dt
@@ -168,9 +166,10 @@ def process_export(
     template: ExportTemplate | None = None,
     **options: Any,
 ) -> ExportFile:
-    """Render and deliver an export using the template's configured processor.
+    """Render and deliver an export using the FSP's file-export strategy.
 
-    Templates without an ``ExportProcessor`` strategy fall back to
+    The processor is resolved from ``instruction.fsp.strategy``. When the FSP
+    strategy is not a file-export processor, falls back to
     :class:`~hope_payment_gateway.apps.gateway.processors.EmailExportProcessor`.
     """
     template = template or instruction.selected_export
@@ -179,4 +178,4 @@ def process_export(
 
     from hope_payment_gateway.apps.gateway.processors import get_export_processor  # noqa: PLC0415
 
-    return get_export_processor(template).process(instruction, **options)
+    return get_export_processor(instruction).export(instruction, template=template, **options)

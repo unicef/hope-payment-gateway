@@ -25,6 +25,7 @@ from hope_payment_gateway.apps.gateway.actions import (
     export_payment_instruction_to_email,
     moneygram_update_status,
     moneygram_refund,
+    process_payment_instruction,
     western_union_update_status_action,
 )
 from django.contrib.admin.sites import AdminSite
@@ -833,3 +834,80 @@ def test_export_payment_instruction_to_email(instruction_with_records):
 def test_export_payment_instruction_to_email_without_template(bare_instruction):
     with pytest.raises(ValueError, match="No template found"):
         export_payment_instruction_to_email(bare_instruction.pk, "admin@example.com")
+
+
+@pytest.mark.django_db
+def test_process_payment_instruction_calls_execute():
+    from hope_payment_gateway.apps.gateway.processors import EmailExportProcessor
+
+    fsp = FinancialServiceProviderFactory.create(strategy=fqn(EmailExportProcessor))
+    instruction = PaymentInstructionFactory.create(fsp=fsp)
+
+    with patch.object(EmailExportProcessor, "execute") as mock_execute:
+        result = process_payment_instruction(instruction.pk)
+
+    mock_execute.assert_called_once()
+    assert mock_execute.call_args.args[0].pk == instruction.pk
+    assert result == str(instruction.pk)
+
+
+@pytest.mark.django_db
+def test_process_payment_instruction_calls_export_when_no_execute():
+    class ExportOnly:
+        def export(self, instruction):
+            self.called = instruction
+
+    strategy = ExportOnly()
+    with patch("hope_payment_gateway.apps.gateway.actions.PaymentInstruction.objects") as mock_objects:
+        mock_instruction = MagicMock()
+        mock_instruction.pk = 999
+        mock_instruction.fsp.strategy = strategy
+        mock_objects.prefetch_related.return_value.get.return_value = mock_instruction
+
+        result = process_payment_instruction(999)
+
+    assert result == "999"
+    assert strategy.called == mock_instruction
+
+
+@pytest.mark.django_db
+def test_process_payment_instruction_raises_for_unsupported_strategy():
+    class Noop:
+        pass
+
+    with patch("hope_payment_gateway.apps.gateway.actions.PaymentInstruction.objects") as mock_objects:
+        mock_instruction = MagicMock()
+        mock_instruction.fsp.strategy = Noop()
+        mock_objects.prefetch_related.return_value.get.return_value = mock_instruction
+
+        with pytest.raises(ValueError, match="does not support processing"):
+            process_payment_instruction(999)
+
+
+@override_config(MONEYGRAM_VENDOR_NUMBER="67890")
+@pytest.mark.django_db
+def test_refund_with_apply_invalid_form_redirects(modeladmin, request_with_messages, mg_records_with_code):
+    post_data = QueryDict(mutable=True)
+    post_data.update(
+        {
+            "action": "moneygram_refund",
+            "_selected_action": [str(r.id) for r in mg_records_with_code],
+            "select_across": "0",
+            "apply": "1",
+            "reason": "",
+        }
+    )
+    request_with_messages.POST = post_data
+    request_with_messages.user = MagicMock()
+    request_with_messages.user.has_perm.return_value = True
+    queryset = PaymentRecord.objects.filter(id__in=[record.id for record in mg_records_with_code])
+
+    with patch("hope_payment_gateway.apps.gateway.actions.moneygram_update"):
+        with patch("hope_payment_gateway.apps.gateway.actions.MoneyGramClient") as mock_client:
+            with patch("hope_payment_gateway.apps.gateway.actions.RefundForm") as mock_form:
+                mock_form.return_value.is_valid.return_value = False
+                response = moneygram_refund(modeladmin, request_with_messages, queryset)
+
+    mock_client.return_value.refund.assert_not_called()
+    assert response.status_code == 302
+    assert response.url == reverse("admin:gateway_paymentrecord_changelist")

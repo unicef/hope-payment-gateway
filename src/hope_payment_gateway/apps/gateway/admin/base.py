@@ -43,6 +43,7 @@ from hope_payment_gateway.apps.gateway.models import (
     FinancialServiceProviderConfig,
     Office,
     PaymentInstruction,
+    PaymentInstructionState,
     PaymentRecord,
 )
 
@@ -126,6 +127,13 @@ class PaymentRecordAdmin(
         return redirect(reverse("admin:gateway_financialserviceproviderconfig_change", args=[config.pk]))
 
 
+def _can_process_instruction(obj: PaymentInstruction | None) -> bool:
+    if not obj or obj.status != PaymentInstructionState.READY:
+        return False
+    strategy = obj.fsp.strategy
+    return callable(getattr(strategy, "process", None))
+
+
 @admin.register(PaymentInstruction)
 class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
     list_display = (
@@ -183,10 +191,46 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
             form_class=TemplateExportForm,
         )
 
+    @button(
+        label="Process",
+        permission="gateway.change_paymentinstruction",
+        visible=lambda btn: _can_process_instruction(btn.original),
+    )
+    def process_instruction(self, request: "HttpRequest", pk: int) -> "HttpResponseRedirect":
+        obj = self.get_object(request, str(pk))
+        if not obj:
+            self.message_user(request, "Payment instruction not found", messages.ERROR)
+            return redirect("admin:gateway_paymentinstruction_changelist")
+
+        if obj.status != PaymentInstructionState.READY:
+            self.message_user(request, "Payment instruction must be READY to process", messages.ERROR)
+            return redirect("admin:gateway_paymentinstruction_change", object_id=pk)
+
+        strategy = obj.fsp.strategy
+        if not callable(getattr(strategy, "process", None)):
+            self.message_user(request, "FSP strategy does not support processing", messages.ERROR)
+            return redirect("admin:gateway_paymentinstruction_change", object_id=pk)
+
+        try:
+            result = strategy.process(obj)
+            if isinstance(result, AsyncJob):
+                self.message_user(
+                    request,
+                    f"Processing scheduled (job #{result.pk}). Instruction will be updated asynchronously.",
+                    messages.SUCCESS,
+                )
+            else:
+                self.message_user(request, "Instruction processed", messages.SUCCESS)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Error processing payment instruction %s", pk)
+            self.message_user(request, f"Error processing instruction: {exc}", messages.ERROR)
+
+        return redirect("admin:gateway_paymentinstruction_change", object_id=pk)
+
     @button(permission="gateway.can_import_records")
     def import_records(
         self, request: "HttpRequest", pk: int
-    ) -> "HttpResponsePermanentRedirect" | "HttpResponseRedirect" | "TemplateResponse":
+    ) -> HttpResponsePermanentRedirect | HttpResponseRedirect | TemplateResponse:
         context = self.get_common_context(request, processed=False)
         if request.method == "POST":
             form = ImportCSVForm(data=request.POST, files=request.FILES)

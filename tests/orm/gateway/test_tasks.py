@@ -1,13 +1,22 @@
+from unittest.mock import patch
+
 import pytest
 from strategy_field.utils import fqn
 
 from factories import PaymentInstructionFactory, PaymentRecordFactory
 from hope_payment_gateway.apps.gateway.models import (
     AsyncJob,
+    PaymentInstructionState,
     PaymentRecord,
     PaymentRecordState,
 )
-from hope_payment_gateway.apps.gateway.tasks import cancel_records, collect_payment_records
+from hope_payment_gateway.apps.gateway.processors import EmailExportProcessor, FTPExportProcessor
+from hope_payment_gateway.apps.gateway.tasks import (
+    cancel_records,
+    collect_payment_records,
+    email_export_send_task,
+    ftp_export_send_task,
+)
 
 
 @pytest.mark.django_db
@@ -153,3 +162,34 @@ def test_cancel_records_via_async_job(admin_user):
     for record in transferred:
         record.refresh_from_db()
         assert record.status == PaymentRecordState.CANCELLED
+
+
+@pytest.mark.django_db
+def test_email_export_send_task_queues_ready_instructions():
+    from factories import FinancialServiceProviderFactory
+
+    fsp = FinancialServiceProviderFactory.create(strategy=fqn(EmailExportProcessor))
+    ready = PaymentInstructionFactory.create(fsp=fsp, status=PaymentInstructionState.READY, active=True)
+    PaymentInstructionFactory.create(fsp=fsp, status=PaymentInstructionState.DRAFT, active=True)
+    PaymentInstructionFactory.create(fsp=fsp, status=PaymentInstructionState.READY, active=False)
+
+    with patch.object(EmailExportProcessor, "process", return_value=None) as mock_process:
+        result = email_export_send_task()
+
+    assert result == 1
+    mock_process.assert_called_once_with(ready)
+
+
+@pytest.mark.django_db
+def test_ftp_export_send_task_queues_ready_instructions():
+    from factories import FinancialServiceProviderFactory
+
+    fsp = FinancialServiceProviderFactory.create(strategy=fqn(FTPExportProcessor))
+    ready = PaymentInstructionFactory.create(fsp=fsp, status=PaymentInstructionState.READY, active=True)
+    PaymentInstructionFactory.create(fsp=fsp, status=PaymentInstructionState.DRAFT, active=True)
+
+    with patch.object(FTPExportProcessor, "process", return_value=None) as mock_process:
+        result = ftp_export_send_task()
+
+    assert result == 1
+    mock_process.assert_called_once_with(ready)

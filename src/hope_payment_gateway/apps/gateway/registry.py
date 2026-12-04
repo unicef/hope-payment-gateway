@@ -10,6 +10,33 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 
+def _merge_config(base: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+    """Merge config values, extending lists and overriding scalars."""
+    merged = dict(base)
+    for key, value in (override or {}).items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = _merge_config(existing, value)
+        elif isinstance(existing, list) and isinstance(value, list):
+            combined = [*existing, *value]
+            # Dedupe simple scalar values (e.g. email lists) preserving order.
+            if all(isinstance(item, (str, int, float, bool)) or item is None for item in combined):
+                seen: set[Any] = set()
+                deduped: list[Any] = []
+                for item in combined:
+                    marker = item.lower() if isinstance(item, str) else item
+                    if marker in seen:
+                        continue
+                    seen.add(marker)
+                    deduped.append(item)
+                merged[key] = deduped
+            else:
+                merged[key] = combined
+        else:
+            merged[key] = value
+    return merged
+
+
 class FSPProcessor:
     def __init__(self, fsp: "FinancialServiceProvider") -> None:
         self.fsp = fsp
@@ -24,6 +51,8 @@ class FSPProcessor:
         """Retrieve FSP configuration for a given country and delivery mechanism.
 
         Falls back to the base FSP configuration if no country-specific config exists.
+        Country/delivery-mechanism config enriches the base config: lists are extended,
+        nested dicts are merged recursively, and scalar values are overridden.
         """
         payload = dict(self.fsp.configuration or {})
         try:
@@ -31,9 +60,9 @@ class FSPProcessor:
                 country=destination_country,
                 delivery_mechanism__code=delivery_mechanism,
             ).configuration
+            payload = _merge_config(payload, config)
             payload["delivery_mechanism"] = delivery_mechanism
             payload["destination_country"] = destination_country.iso_code2
-            payload.update(config or {})
         except ObjectDoesNotExist:
             logger.warning(
                 "No FSP config found for %s / %s, using base configuration",
@@ -48,4 +77,3 @@ class DefaultProcessor(FSPProcessor):
 
 
 registry = Registry(FSPProcessor)
-export_registry = Registry(FSPProcessor)

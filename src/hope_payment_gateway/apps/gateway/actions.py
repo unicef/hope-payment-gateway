@@ -90,8 +90,21 @@ def export_payment_instruction_to_email(payment_instruction_id: int, send_to: st
 
     from hope_payment_gateway.apps.gateway.processors import EmailExportProcessor  # noqa: PLC0415
 
-    export_file = EmailExportProcessor(template).process(instruction, to=send_to)
+    export_file = EmailExportProcessor(instruction.fsp).export(instruction, template=template, to=send_to)
     return export_file.filename
+
+
+def process_payment_instruction(payment_instruction_id: int) -> str:
+    """Execute FSP processing for a payment instruction (used by AsyncJob)."""
+    instruction = PaymentInstruction.objects.prefetch_related("records").get(pk=payment_instruction_id)
+    strategy = instruction.fsp.strategy
+    if hasattr(strategy, "execute"):
+        strategy.execute(instruction)
+    elif hasattr(strategy, "export"):
+        strategy.export(instruction)
+    else:
+        raise ValueError(f"FSP strategy {type(strategy).__name__} does not support processing")
+    return str(payment_instruction_id)
 
 
 def moneygram_update_status(modeladmin, request, queryset):

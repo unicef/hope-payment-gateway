@@ -1,6 +1,6 @@
 from django.apps import AppConfig as BaseAppConfig
 
-from hope_payment_gateway.apps.gateway.registry import export_registry, registry
+from hope_payment_gateway.apps.gateway.registry import registry
 
 
 class AppConfig(BaseAppConfig):
@@ -15,7 +15,7 @@ class AppConfig(BaseAppConfig):
         from hope_payment_gateway.apps.gateway.registry import DefaultProcessor  # noqa: PLC0415
 
         registry.register(DefaultProcessor)
-        export_registry.register(EmailExportProcessor)
-        export_registry.register(FTPExportProcessor)
+        registry.register(EmailExportProcessor)
+        registry.register(FTPExportProcessor)
         import hope_payment_gateway.apps.gateway.conditions  # noqa
         import hope_payment_gateway.apps.gateway.signals  # noqa

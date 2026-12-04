@@ -5,7 +5,6 @@ from hope_payment_gateway.apps.core.grant import Grant
 from strategy_field.utils import fqn
 
 from hope_api_auth.models import APILogEntry, APIToken
-from hope_payment_gateway.apps.fsp.western_union.handlers import WesternUnionHandler
 from hope_payment_gateway.apps.fsp.western_union.models import Corridor, ServiceProviderCode
 from hope_payment_gateway.apps.gateway.models import (
     DeliveryMechanism,
@@ -92,7 +91,6 @@ class FinancialServiceProviderConfigFactory(AutoRegisterModelFactory):
 class ExportTemplateFactory(AutoRegisterModelFactory):
     fsp = factory.SubFactory(FinancialServiceProviderFactory)
     delivery_mechanism = factory.SubFactory(DeliveryMechanismFactory)
-    strategy = fqn(WesternUnionHandler)
     country = factory.SubFactory(CountryFactory)
     office = factory.SubFactory(OfficeFactory)
 
