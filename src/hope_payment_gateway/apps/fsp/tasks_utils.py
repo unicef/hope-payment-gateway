@@ -49,6 +49,21 @@ def notify_records_to_fsp(client_fqn, instruction_id):
         pi.save()
 
 
+def queue_notify_instruction(instruction: PaymentInstruction, fsp_name: str, action, group_key: str) -> AsyncJob:
+    """Queue a per-instruction notify job for an FSP."""
+    job = AsyncJob.objects.create(
+        description=f"Send Instruction to {fsp_name}",
+        type=AsyncJob.JobType.STANDARD_TASK,
+        action=fqn(action),
+        config={"instruction_id": instruction.id},
+        instruction=instruction,
+        group_key=group_key,
+    )
+    with lock_job(job):
+        job.queue()
+    return job
+
+
 def send_to_fsp(fsp, fsp_vendor_number, action_fqn, group_key):
     logging.info(f"{fsp} Task started")
 
@@ -60,15 +75,6 @@ def send_to_fsp(fsp, fsp_vendor_number, action_fqn, group_key):
     for records_count, pi in enumerate(qs, start=1):
         logging.info(f"Processing payment instruction {pi.external_code}")
         logging.info(f"Sending {records_count} records {pi} to {fsp}")
-        job = AsyncJob.objects.create(
-            description=f"Send Instruction to {fsp}",
-            type=AsyncJob.JobType.STANDARD_TASK,
-            action=fqn(action_fqn),
-            config={"instruction_id": pi.id},
-            instruction=pi,
-            group_key=group_key,
-        )
-        with lock_job(job):
-            job.queue()
+        queue_notify_instruction(pi, fsp, action_fqn, group_key)
 
     logging.info(f"{fsp} Task completed")

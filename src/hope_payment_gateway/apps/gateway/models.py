@@ -11,7 +11,7 @@ from model_utils.models import TimeStampedModel
 from strategy_field.fields import StrategyField
 
 from hope_payment_gateway.apps.core.models import System
-from hope_payment_gateway.apps.gateway.registry import export_registry, registry
+from hope_payment_gateway.apps.gateway.registry import registry
 
 
 class AccountType(TimeStampedModel):
@@ -132,7 +132,6 @@ class ExportTemplate(models.Model):
         blank=True,
     )
     config_key = models.CharField(max_length=32)
-    strategy = StrategyField(registry=export_registry, null=True, blank=True)
     query = models.TextField()
 
     header = models.BooleanField(default=True)

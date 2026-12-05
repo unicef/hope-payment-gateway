@@ -433,6 +433,49 @@ def test_payment_instruction_download_requires_user_email(api_client, token_user
 
 
 @pytest.mark.django_db
+def test_payment_instruction_email_me(api_client, token_user, download_setup):
+    user, token = token_user
+    pi = download_setup
+    url = reverse("rest:payment-instruction-email-me", args=[pi.remote_id])
+    api_client.force_authenticate(user=user, token=token)
+    view = api_client.post(url, user=user, HTTP_AUTHORIZATION=token, expect_errors=True)
+
+    assert view.status_code == 202
+    assert view.json()["message"] == "Export scheduled"
+    job = pi.jobs.get()
+    assert job.type == "STANDARD_TASK"
+    assert job.owner == user
+    assert job.config["payment_instruction_id"] == pi.pk
+    assert job.config["send_to"] == user.email
+
+
+@pytest.mark.django_db
+def test_payment_instruction_email_me_without_template(api_client, token_user, download_fail_setup):
+    user, token = token_user
+    pr = download_fail_setup
+    url = reverse("rest:payment-instruction-email-me", args=[pr.parent.remote_id])
+    api_client.force_authenticate(user=user, token=token)
+    view = api_client.post(url, user=user, HTTP_AUTHORIZATION=token, expect_errors=True)
+
+    assert view.status_code == 400
+    assert view.data.get("status_error") == "No template found"
+    assert pr.parent.jobs.count() == 0
+
+
+@pytest.mark.django_db
+def test_payment_instruction_email_me_requires_user_email(api_client, token_user, download_requires_email_setup):
+    user, token = token_user
+    pi = download_requires_email_setup
+    url = reverse("rest:payment-instruction-email-me", args=[pi.remote_id])
+    api_client.force_authenticate(user=user, token=token)
+    view = api_client.post(url, user=user, HTTP_AUTHORIZATION=token, expect_errors=True)
+
+    assert view.status_code == 400
+    assert view.json()["status_error"] == "User email is required"
+    assert pi.jobs.count() == 0
+
+
+@pytest.mark.django_db
 def test_health_check(api_client, token_user):
     url = "http://testserver/health"
 

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
 
 from hope_payment_gateway.apps.gateway.flows import PaymentRecordFlow
@@ -53,3 +51,36 @@ def cancel_records(ids: list[int] | None = None) -> None:
     )
     for record in records:
         PaymentRecordFlow(record).cancel()
+
+
+def _queue_ready_instructions_for_strategy(processor_class) -> int:
+    from strategy_field.utils import fqn  # noqa: PLC0415
+
+    from hope_payment_gateway.apps.gateway.models import PaymentInstruction, PaymentInstructionState  # noqa: PLC0415
+
+    qs = PaymentInstruction.objects.select_related("fsp").filter(
+        status=PaymentInstructionState.READY,
+        active=True,
+        fsp__strategy=fqn(processor_class),
+    )
+    count = 0
+    for instruction in qs:
+        instruction.fsp.strategy.process(instruction)
+        count += 1
+    return count
+
+
+@app.task()
+def email_export_send_task() -> int:
+    """Queue export processing for READY instructions using EmailExportProcessor."""
+    from hope_payment_gateway.apps.gateway.processors import EmailExportProcessor  # noqa: PLC0415
+
+    return _queue_ready_instructions_for_strategy(EmailExportProcessor)
+
+
+@app.task()
+def ftp_export_send_task() -> int:
+    """Queue export processing for READY instructions using FTPExportProcessor."""
+    from hope_payment_gateway.apps.gateway.processors import FTPExportProcessor  # noqa: PLC0415
+
+    return _queue_ready_instructions_for_strategy(FTPExportProcessor)
