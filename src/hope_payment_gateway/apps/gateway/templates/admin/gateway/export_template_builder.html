@@ -1,0 +1,35 @@
+{% extends "admin_extra_buttons/action_page.html" %}
+{% load i18n static %}
+{% block extrahead %}
+    {{ block.super }}
+    {{ form.media }}
+    <style>
+    #content-main .export-builder-page .form-row { overflow: visible; }
+    </style>
+{% endblock %}
+{% block action-content %}
+    <div class="export-builder-page">
+        <p>
+            Payment instruction: <strong>{{ original }}</strong>
+            <br />
+            FSP: {{ original.fsp }}
+            {% if original.delivery_mechanism %} | Delivery mechanism: {{ original.delivery_mechanism }}{% endif %}
+            {% if original.office %} | Office: {{ original.office }}{% endif %}
+            {% if original.country %} | Country: {{ original.country }}{% endif %}
+            <br />
+            Based on first payment record:
+            <a href="{% url 'admin:gateway_paymentrecord_change' sample_record.pk %}">{{ sample_record.record_code }}</a>
+            (used for JSON field discovery and preview)
+        </p>
+        <form method="post" id="export-template-builder-form" novalidate>
+            {% csrf_token %}
+            <table>
+                {{ form.as_table }}
+            </table>
+            <div class="submit-row">
+                <input type="submit" value="Save template" class="default" name="_save" />
+                <a href="{% url 'admin:gateway_paymentinstruction_change' original.pk %}" class="button cancel-link">Back</a>
+            </div>
+        </form>
+    </div>
+{% endblock action-content %}
