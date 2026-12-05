@@ -45,8 +45,9 @@ class TemplateExportForm(CSVConfigForm):
 
     def clean(self):
         cleaned_data = super().clean()
-        cleaned_data["header"] = [value.split("#")[0] for value in self.cleaned_data["columns"].split("\r\n")]
-        cleaned_data["columns"] = [value.split("#")[-1] for value in self.cleaned_data["columns"].split("\r\n")]
+        lines = self.cleaned_data["columns"].splitlines()
+        cleaned_data["header"] = [value.split("#")[0] for value in lines]
+        cleaned_data["columns"] = [value.split("#")[-1] for value in lines]
         return cleaned_data
 
 
