@@ -1,0 +1,35 @@
+<div class="export-builder" {% if widget.preview_url %}data-preview-url="{{ widget.preview_url }}"{% endif %}>
+    <div class="export-builder-layout">
+        <div class="export-builder-main">
+            <p class="help">Build export columns. Each row becomes one CSV column: <code>Header#&#123;&#123; obj.field &#125;&#125;</code>. The raw query below is kept in sync.</p>
+            <table class="listing export-builder-table">
+                <thead>
+                    <tr>
+                        <th>Header</th>
+                        <th>Expression</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="export-builder-rows">
+                </tbody>
+            </table>
+            <p>
+                <button type="button" class="button export-builder-add">Add column</button>
+                <button type="button" class="button export-builder-preview" {% if not widget.preview_url %}disabled{% endif %}>Preview</button>
+            </p>
+            <details class="export-builder-raw">
+                <summary>Raw query (auto-synced)</summary>
+                <textarea name="{{ widget.name }}"{% include "django/forms/widgets/attrs.html" %}>{{ widget.value|default_if_none:"" }}</textarea>
+            </details>
+            <div class="export-builder-preview-output" aria-live="polite">
+            </div>
+        </div>
+        <div class="export-builder-fields">
+            <h3>Available fields</h3>
+            <p class="help">Click a field to add it as a column. JSON keys come from the selected sample record.</p>
+            <input type="text" class="vTextField export-builder-field-filter" placeholder="Filter fields..." />
+            <div class="export-builder-field-list" data-fields="{{ widget.available_fields_json }}">
+            </div>
+        </div>
+    </div>
+</div>

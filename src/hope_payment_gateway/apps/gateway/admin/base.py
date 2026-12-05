@@ -15,7 +15,9 @@ from django.contrib.admin.options import TabularInline
 from django.db.utils import IntegrityError
 from django.forms import FileField, FileInput, Form
 
+from django.http import JsonResponse
 from django.shortcuts import redirect
+from django.template import Context, Template
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django_celery_boost.admin import CeleryTaskModelAdmin
@@ -29,6 +31,12 @@ from hope_payment_gateway.apps.gateway.actions import (
     moneygram_refund,
     moneygram_update_status,
     western_union_update_status_action,
+)
+from hope_payment_gateway.apps.gateway.export import split_template_query
+from hope_payment_gateway.apps.gateway.forms import (
+    ExportTemplateAdminForm,
+    ExportTemplateBuilderForm,
+    collect_available_fields,
 )
 from hope_payment_gateway.apps.gateway.admin.moneygram import MoneyGramAdminMixin
 from hope_payment_gateway.apps.gateway.admin.palpay import PalPayAdminMixin
@@ -153,6 +161,99 @@ class PaymentInstructionAdmin(ExtraButtonsMixin, admin.ModelAdmin):
 
     def get_queryset(self, request: "HttpRequest") -> QuerySet:
         return super().get_queryset(request).select_related("fsp", "delivery_mechanism", "office", "country")
+
+    @button(label="Create template", permission="gateway.can_create_template")
+    def create_template(
+        self, request: "HttpRequest", pk: int
+    ) -> TemplateResponse | HttpResponseRedirect | JsonResponse:
+        obj = self.get_object(request, str(pk))
+        if not obj:
+            self.message_user(request, "Payment instruction not found", messages.ERROR)
+            return redirect("admin:gateway_paymentinstruction_changelist")
+
+        if not obj.delivery_mechanism:
+            self.message_user(request, "Payment instruction has no delivery mechanism", messages.ERROR)
+            return redirect("admin:gateway_paymentinstruction_change", object_id=pk)
+
+        sample_record = obj.records.order_by("id").first()
+        if not sample_record:
+            self.message_user(request, "No payment records found for this instruction", messages.ERROR)
+            return redirect("admin:gateway_paymentinstruction_change", object_id=pk)
+
+        if request.method == "POST" and request.POST.get("action") == "preview":
+            return self._preview_export_template(request, obj)
+
+        available_fields = collect_available_fields(sample_record)
+        existing = obj.selected_export
+        initial = None
+        instance = existing
+        if not existing:
+            initial = {
+                "config_key": f"{(obj.fsp.name or 'export').lower().replace(' ', '_')}_{obj.pk}",
+                "header": True,
+            }
+
+        if request.method == "POST":
+            form = ExportTemplateBuilderForm(
+                request.POST,
+                instance=instance,
+                available_fields=available_fields,
+                initial=initial,
+            )
+            form.fields["query"].widget.attrs["data_preview_url"] = reverse(
+                "admin:gateway_paymentinstruction_create_template",
+                args=[pk],
+            )
+            if form.is_valid():
+                template = form.save(commit=False)
+                template.fsp = obj.fsp
+                template.delivery_mechanism = obj.delivery_mechanism
+                template.office = obj.office
+                template.country = obj.country
+                template.save()
+                self.message_user(request, f"Export template saved: {template}", messages.SUCCESS)
+                return redirect("admin:gateway_paymentinstruction_change", object_id=pk)
+        else:
+            form = ExportTemplateBuilderForm(instance=instance, available_fields=available_fields, initial=initial)
+            form.fields["query"].widget.attrs["data_preview_url"] = reverse(
+                "admin:gateway_paymentinstruction_create_template",
+                args=[pk],
+            )
+
+        context = self.get_common_context(request, pk, title="Create export template")
+        context["form"] = form
+        context["original"] = obj
+        context["sample_record"] = sample_record
+        context["opts"] = self.model._meta
+        context["has_view_permission"] = self.has_view_permission(request, obj)
+        return TemplateResponse(request, "admin/gateway/export_template_builder.html", context)
+
+    def _preview_export_template(self, request: "HttpRequest", obj: PaymentInstruction) -> JsonResponse:
+        query = request.POST.get("query", "")
+        headers, columns = split_template_query(query)
+        pairs = [(header, column) for header, column in zip(headers, columns, strict=False) if column.strip()]
+        if not pairs:
+            return JsonResponse({"error": "No columns defined."}, status=400)
+        headers = [header for header, _ in pairs]
+        columns = [column for _, column in pairs]
+
+        records = list(obj.records.order_by("id")[:5])
+        if not records:
+            return JsonResponse(
+                {"headers": headers, "rows": [], "message": "No sample records found for this instruction."}
+            )
+
+        rows: list[list[str]] = []
+        for record in records:
+            context = Context({"obj": record})
+            row: list[str] = []
+            for column in columns:
+                try:
+                    row.append(Template(column).render(context))
+                except Exception as exc:  # noqa: BLE001
+                    row.append(f"<error: {exc}>")
+            rows.append(row)
+        return JsonResponse({"headers": headers, "rows": rows})
 
     @button(permission="gateway.can_export_records")
     def generate_records(self, request: "HttpRequest", pk: int) -> TemplateResponse:
@@ -397,6 +498,7 @@ class DeliveryMechanismAdmin(ExtraButtonsMixin, admin.ModelAdmin):
 
 @admin.register(ExportTemplate)
 class ExportTemplateAdmin(ExtraButtonsMixin, admin.ModelAdmin):
+    form = ExportTemplateAdminForm
     list_display = ("fsp", "delivery_mechanism", "office", "country", "config_key")
     search_fields = ("config_key", "delivery_mechanism__name", "fsp__name")
     raw_id_fields = ("fsp", "delivery_mechanism", "office", "country")

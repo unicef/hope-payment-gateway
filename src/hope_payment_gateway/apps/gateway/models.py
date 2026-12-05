@@ -165,6 +165,7 @@ class ExportTemplate(models.Model):
         permissions = (
             ("can_import_records", "Can Import Records"),
             ("can_export_records", "Can Export Records"),
+            ("can_create_template", "Can Create Export Template"),
         )
 
     def __str__(self) -> str:
