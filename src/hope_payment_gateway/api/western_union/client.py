@@ -397,6 +397,7 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
                     "PAID": PaymentRecordState.TRANSFERRED_TO_BENEFICIARY,
                     "WCQ": PaymentRecordState.TRANSFERRED_TO_FSP,
                     "CAN": PaymentRecordState.CANCELLED,
+                    "REF": PaymentRecordState.REFUND,
                 }.get(wu_status)
                 if pr.status != status:
                     if status == PaymentRecordState.TRANSFERRED_TO_FSP:
