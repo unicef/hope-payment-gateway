@@ -92,6 +92,7 @@ def payment_record_status_paid_without_payout(wu):
     [
         (PaymentRecordState.TRANSFERRED_TO_FSP, "WCQ", "Transferred to FSP*"),
         (PaymentRecordState.CANCELLED, "CAN", "Cancelled*"),
+        (PaymentRecordState.REFUND, "REF", "Refunded*"),
     ],
 )
 @pytest.mark.django_db
