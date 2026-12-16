@@ -1,5 +1,7 @@
 # Statuses
 
+For how WU `pay_status_description` values are translated into Payment Record states, see [Status check and status update](status-check.md).
+
 ## BIS003 = PAID -CASH ONLY
 
 This refers to the MTCNs that have been picked up at a location in Cash.

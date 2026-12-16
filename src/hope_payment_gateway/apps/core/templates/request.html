@@ -15,6 +15,9 @@
     </style>
 {% endblock extrahead %}
 {% block content %}
+    {% if top_message %}
+        <p><strong>{{ top_message }}</strong></p>
+    {% endif %}
     <i>
         {% autoescape on %}
             {{ msg|linebreaksbr }}

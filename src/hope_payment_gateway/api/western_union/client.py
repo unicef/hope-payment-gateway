@@ -361,6 +361,17 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
         pr.save()
         return response
 
+    def _apply_paid_payout(self, pr, payment_transaction):
+        with contextlib.suppress(KeyError, TypeError):
+            pr.payout_amount = payment_transaction["financials"]["originators_principal_amount"] / 100
+        for key in ("paid_date", "filing_date"):
+            try:
+                date_str = str(payment_transaction[key]).strip()
+                pr.payout_date = datetime.strptime(date_str, "%m/%d/%y").date()
+                break
+            except KeyError, TypeError, ValueError:
+                continue
+
     def status(self, transaction_id, update):
         with transaction.atomic():
             pr = PaymentRecord.objects.get(
@@ -382,52 +393,57 @@ class WesternUnionClient(FSPClient, metaclass=Singleton):
                 "PayStatus_Service_H2H",
                 f"SOAP_HTTP_Port_{wu_env}",
             )
+            response.update(self._status_message_from_response(response))
             if update:
-                if response.get("code") not in (None, 200):
-                    return response
-                try:
-                    wu_status = response["content_response"]["payment_transactions"]["payment_transaction"][0][
-                        "pay_status_description"
-                    ]
-                except (KeyError, IndexError, TypeError) as e:
-                    msg = f"Missing key in WU status response: {e}"
-                    logger.warning(msg)
-                    return {"title": msg, "code": 400, "error": response}
-                status = {
-                    "PAID": PaymentRecordState.TRANSFERRED_TO_BENEFICIARY,
-                    "WCQ": PaymentRecordState.TRANSFERRED_TO_FSP,
-                    "CAN": PaymentRecordState.CANCELLED,
-                    "REF": PaymentRecordState.REFUND,
-                }.get(wu_status)
-                if pr.status != status:
-                    if status == PaymentRecordState.TRANSFERRED_TO_FSP:
-                        pr.message = "Transferred to FSP*"
-                        pr.status = status
-                        pr.success = True
-                    elif status == PaymentRecordState.TRANSFERRED_TO_BENEFICIARY:
-                        pr.message = "Transferred to Beneficiary*"
-                        pr.status = status
-                        pr.success = True
-                        payment_transaction = response["content_response"]["payment_transactions"][
-                            "payment_transaction"
-                        ][0]
-                        with contextlib.suppress(KeyError, TypeError):
-                            pr.payout_amount = payment_transaction["financials"]["originators_principal_amount"] / 100
-                        try:
-                            date_str = str(payment_transaction["paid_date"]).strip()
-                            pr.payout_date = datetime.strptime(date_str, "%m/%d/%y").date()
-                        except KeyError, TypeError, ValueError:
-                            try:
-                                date_str = str(payment_transaction["filing_date"]).strip()
-                                pr.payout_date = datetime.strptime(date_str, "%m/%d/%y").date()
-                            except KeyError, TypeError, ValueError:
-                                pass
-                    elif status == PaymentRecordState.CANCELLED:
-                        pr.message = "Cancelled*"
-                        pr.status = status
-                        pr.success = True
-                    pr.save()
+                error = self._update_record_from_status(pr, response)
+                if error:
+                    error.update(self._status_message_from_response(response))
+                    return error
         return response
+
+    STATUS_MAP = {
+        "PAID": PaymentRecordState.TRANSFERRED_TO_BENEFICIARY,
+        "WCQ": PaymentRecordState.TRANSFERRED_TO_FSP,
+        "CAN": PaymentRecordState.CANCELLED,
+        "REF": PaymentRecordState.REFUND,
+    }
+
+    def _status_message_from_response(self, response):
+        try:
+            payment_transaction = response["content_response"]["payment_transactions"]["payment_transaction"][0]
+            wu_status = payment_transaction["pay_status_description"]
+        except KeyError, IndexError, TypeError:
+            return {}
+        mapped = self.STATUS_MAP.get(wu_status)
+        status = mapped.label if mapped else wu_status
+        return {"top_message": f"status API status: {status}"}
+
+    def _update_record_from_status(self, pr, response):
+        if response.get("code") not in (None, 200):
+            return response
+        try:
+            payment_transaction = response["content_response"]["payment_transactions"]["payment_transaction"][0]
+            wu_status = payment_transaction["pay_status_description"]
+        except (KeyError, IndexError, TypeError) as e:
+            msg = f"Missing key in WU status response: {e}"
+            logger.warning(msg)
+            return {"title": msg, "code": 400, "error": response}
+        status_messages = {
+            "PAID": "Transferred to Beneficiary*",
+            "WCQ": "Transferred to FSP*",
+            "CAN": "Cancelled*",
+            "REF": "Refunded*",
+        }
+        mapped = self.STATUS_MAP.get(wu_status)
+        if not mapped or pr.status == mapped:
+            return None
+        pr.message = status_messages[wu_status]
+        pr.status = mapped
+        pr.success = True
+        if mapped == PaymentRecordState.TRANSFERRED_TO_BENEFICIARY:
+            self._apply_paid_payout(pr, payment_transaction)
+        pr.save()
+        return None
 
     def search_request(self, frm, mtcn):
         payload = self._get_wu_config(pop_sender=True)
